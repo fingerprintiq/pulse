@@ -43,6 +43,15 @@ await pulse.track('command:init', {
 await pulse.shutdown();
 ```
 
+### Check that it works
+
+```bash
+FINGERPRINTIQ_DEBUG=1 my-cli deploy
+# [fingerprintiq] Pulse sent 2 events for my-cli 2.4.1.
+```
+
+With `FINGERPRINTIQ_DEBUG=1`, Pulse also prints what went wrong, such as a key without the product Pulse. Without it, Pulse prints nothing, so your users never see this. It all goes to stderr.
+
 ## What You Get
 
 - **Unique machines** — deduplicated by hardware fingerprint, not IP
@@ -97,6 +106,7 @@ const pulse = new Pulse({
   flushInterval: 30000,        // Auto-flush interval in ms (default: 30000)
   maxBatchSize: 25,            // Max events per flush (default: 25)
   requestTimeout: 1000,        // Network timeout in ms (default: 1000)
+  onError: (error) => {},      // Called when events could not be sent
 });
 ```
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Pulse } from "../src/index";
+import { Pulse, type PulseConfig } from "../src/index";
 
 const originalFetch = globalThis.fetch;
 
@@ -115,5 +115,54 @@ describe("Pulse SDK", () => {
 
     expect(shutdownResolved).toBe(true);
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("FINGERPRINTIQ_DEBUG", () => {
+  const refusal = "This key is not switched on for Pulse. Open API Keys in the dashboard, choose Edit and tick Pulse.";
+  const refuse = async () => Response.json({ error: refusal }, { status: 403 });
+  const accept = async (url: unknown) => Response.json(String(url).endsWith("identify") ? { machineId: "m1" } : { accepted: 3 });
+
+  /** Runs a CLI, and gives everything it printed. */
+  async function run(answer: (url: unknown, init?: RequestInit) => Promise<Response>, config: Partial<PulseConfig> = {}) {
+    globalThis.fetch = vi.fn(answer) as typeof fetch;
+    const printed: unknown[] = [];
+    for (const method of ["log", "info", "warn", "error"] as const) vi.spyOn(console, method).mockImplementation((text) => void printed.push([method, text]));
+    const pulse = new Pulse({ apiKey: "fiq_live_s3cret", tool: "acme", version: "2.4.0", requestTimeout: 20, ...config });
+    for (const command of ["init", "build", "deploy"]) await pulse.track(command);
+    await pulse.shutdown();
+    return printed;
+  }
+  afterEach(() => { delete process.env.FINGERPRINTIQ_DEBUG; });
+
+  it("prints nothing without it", async () => {
+    const fail = async () => { throw new TypeError("fetch failed"); };
+    for (const answer of [accept, refuse, fail]) expect(await run(answer)).toEqual([]);
+  });
+
+  it("says that the events have left", async () => {
+    process.env.FINGERPRINTIQ_DEBUG = "1";
+    expect(await run(accept)).toEqual([["error", "[fingerprintiq] Pulse sent 3 events for acme 2.4.0."]]);
+  });
+
+  it("says what went wrong, without the key", async () => {
+    process.env.FINGERPRINTIQ_DEBUG = "1";
+    const isSilent = (_url: unknown, init?: RequestInit) => new Promise<Response>((_, reject) => init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason)));
+    const unreachable = async () => { throw new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED") }); };
+    for (const [answer, message] of [
+      [refuse, `Pulse API error: 403. ${refusal}`],
+      [async () => new Response("<html>", { status: 502 }), "Pulse API error: 502. Our API gave no reason."],
+      [isSilent, "Pulse got no answer in 20 ms."],
+      [unreachable, "Pulse could not reach https://fingerprintiq.com. connect ECONNREFUSED"],
+    ] as const) {
+      // Once for the machine, once for the events.
+      expect(await run(answer)).toEqual(Array(2).fill(["error", `[fingerprintiq] ${message}`]));
+    }
+  });
+
+  it("tells onError, which cannot break the CLI", async () => {
+    const onError = vi.fn(() => { throw new Error("mine"); });
+    expect(await run(refuse, { onError })).toEqual([]);
+    expect(onError.mock.calls[0]).toMatchObject([{ message: `Pulse API error: 403. ${refusal}` }]);
   });
 });

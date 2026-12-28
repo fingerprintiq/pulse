@@ -7,6 +7,12 @@ interface EventPayload {
   events: PulseEvent[];
 }
 
+/** For the people who build the CLI. Its users did not choose us, so they see nothing. */
+function debug(message: string): void {
+  const { FINGERPRINTIQ_DEBUG: value } = process.env;
+  if (value === "1" || value === "true") console.error(`[fingerprintiq] ${message}`);
+}
+
 export class PulseTransport {
   private readonly endpoint: string;
   private readonly apiKey: string;
@@ -14,6 +20,7 @@ export class PulseTransport {
   private readonly version: string;
   private readonly maxBatchSize: number;
   private readonly requestTimeout: number;
+  private readonly onError: PulseConfig["onError"];
 
   private buffer: PulseEvent[] = [];
   private machineId: string | null = null;
@@ -28,6 +35,7 @@ export class PulseTransport {
     this.version = config.version;
     this.maxBatchSize = config.maxBatchSize ?? 25;
     this.requestTimeout = config.requestTimeout ?? 1000;
+    this.onError = config.onError;
 
     const flushInterval = config.flushInterval ?? 30_000;
     this.timer = setInterval(() => {
@@ -43,7 +51,7 @@ export class PulseTransport {
     const timeoutId = setTimeout(() => controller.abort(), this.requestTimeout);
 
     try {
-      return await fetch(`${this.endpoint}${pathname}`, {
+      const response = await fetch(`${this.endpoint}${pathname}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -52,21 +60,38 @@ export class PulseTransport {
         body: JSON.stringify(body),
         signal: controller.signal,
       });
+      if (!response.ok) {
+        const answer = await response.json().catch(() => null) as { error?: string } | null;
+        throw new Error(`Pulse API error: ${response.status}. ${answer?.error ?? "Our API gave no reason."}`);
+      }
+      return response;
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error(`Pulse got no answer in ${this.requestTimeout} ms.`);
+      // fetch() keeps the reason in `cause`.
+      if (error instanceof TypeError) throw new Error(`Pulse could not reach ${this.endpoint}. ${(error.cause as Error | undefined)?.message ?? error.message}`, { cause: error });
+      throw error;
     } finally {
       clearTimeout(timeoutId);
+    }
+  }
+
+  /** Analytics must never break the CLI, and neither may this. */
+  private report(error: unknown): void {
+    debug(error instanceof Error ? error.message : String(error));
+    try {
+      this.onError?.(error);
+    } catch {
+      // The error of an error handler has nowhere to go.
     }
   }
 
   async identify(fingerprint: MachineFingerprint): Promise<void> {
     try {
       const res = await this.postJson("/v1/pulse/identify", fingerprint);
-
-      if (res.ok) {
-        const data = (await res.json()) as { machineId?: string };
-        this.machineId = data.machineId ?? null;
-      }
-    } catch {
-      // Silently fail — analytics must never break the CLI
+      const data = (await res.json()) as { machineId?: string };
+      this.machineId = data.machineId ?? null;
+    } catch (error) {
+      this.report(error);
     }
   }
 
@@ -97,10 +122,10 @@ export class PulseTransport {
       };
 
       await this.postJson("/v1/pulse/event", payload);
+      debug(`Pulse sent ${batch.length} ${batch.length === 1 ? "event" : "events"} for ${this.tool} ${this.version}.`);
     })()
-      .catch(() => {
-        // Silently fail — put events back if flush failed? No — drop silently to avoid memory leaks
-      })
+      // The events are dropped: keeping them would fill the memory.
+      .catch((error) => this.report(error))
       .finally(() => {
         this.flushing = false;
         this.flushPromise = null;

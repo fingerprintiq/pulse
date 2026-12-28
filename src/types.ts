@@ -7,6 +7,8 @@ export interface PulseConfig {
   flushInterval?: number;
   maxBatchSize?: number;
   requestTimeout?: number;
+  /** Called when events could not be sent. FINGERPRINTIQ_DEBUG=1 prints the same to stderr. */
+  onError?: (error: unknown) => void;
 }
 
 export interface MachineFingerprint {
