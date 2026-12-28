@@ -20,7 +20,6 @@ export class Pulse {
   private readonly disabled: boolean;
   private transport: PulseTransport | null = null;
   private initialized = false;
-  private initPromise: Promise<void> | null = null;
 
   constructor(config: PulseConfig) {
     this.config = {
@@ -35,7 +34,7 @@ export class Pulse {
 
     this.transport = new PulseTransport(this.config);
     const fingerprint = collectMachineFingerprint();
-    this.initPromise = this.transport.identify(fingerprint);
+    void this.transport.identify(fingerprint);
     this.initialized = true;
   }
 
@@ -63,7 +62,6 @@ export class Pulse {
 
   async shutdown(): Promise<void> {
     if (this.disabled) return;
-    await this.initPromise;
     if (this.transport) {
       await this.transport.shutdown();
     }

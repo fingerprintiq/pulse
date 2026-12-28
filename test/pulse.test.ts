@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Pulse, type PulseConfig } from "../src/index";
 
@@ -106,8 +108,7 @@ describe("Pulse SDK", () => {
       shutdownResolved = true;
     });
 
-    await Promise.resolve();
-    expect(resolveEventFetch).toBeTypeOf("function");
+    await vi.waitFor(() => expect(resolveEventFetch).toBeTypeOf("function"));
     expect(shutdownResolved).toBe(false);
 
     resolveEventFetch?.();
@@ -116,6 +117,70 @@ describe("Pulse SDK", () => {
     expect(shutdownResolved).toBe(true);
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
   });
+});
+
+describe("when we do not know the machine", () => {
+  /** Answers with `machines` in turn. Gives the calls, as machine IDs and commands. */
+  function answer(...machines: Response[]) {
+    const calls: unknown[] = [];
+    globalThis.fetch = vi.fn(async (input: unknown, init?: RequestInit) => {
+      if (String(input).endsWith("identify")) {
+        calls.push("identify");
+        await sleep(1);
+        return machines.shift()!;
+      }
+      const { machineId, events } = JSON.parse(String(init!.body)) as { machineId: unknown; events: Array<{ command: string }> };
+      calls.push([machineId, ...events.map((event) => event.command)]);
+      return Response.json({ accepted: events.length });
+    }) as typeof fetch;
+    return calls;
+  }
+  const sleep = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+  const start = (config: Partial<PulseConfig> = {}) => new Pulse({ apiKey: "test", tool: "my-cli", version: "2.0.0", ...config });
+  const refused = () => new Response("down", { status: 502 });
+  const known = () => Response.json({ machineId: "m1" });
+
+  it("keeps the events and asks again at the next flush", async () => {
+    const calls = answer(refused(), known());
+    const pulse = start({ flushInterval: 20 });
+    await pulse.track("a");
+    await pulse.track("b");
+    await vi.waitFor(() => expect(calls).toHaveLength(3));
+    expect(calls).toEqual(["identify", "identify", ["m1", "a", "b"]]);
+    await pulse.shutdown();
+  });
+
+  it("asks once, and sends nothing, when it stays unknown until the end", async () => {
+    const calls = answer(refused());
+    const pulse = start({ maxBatchSize: 1 });
+    await pulse.track("a");
+    await pulse.track("b");
+    await pulse.shutdown();
+    expect(calls).toEqual(["identify"]);
+  });
+
+  it("keeps the last 500 events, and does not ask for each of them", async () => {
+    const calls = answer(refused(), known());
+    const pulse = start({ maxBatchSize: 500 });
+    for (let number = 0; number < 300; number++) await pulse.track(`${number}`);
+    await sleep(20);
+    for (let number = 300; number < 600; number++) await pulse.track(`${number}`);
+    expect(calls).toEqual(["identify"]);
+    await pulse.shutdown();
+    expect(calls).toEqual(["identify", "identify", ["m1", ...Array.from({ length: 500 }, (_, index) => `${index + 100}`)]]);
+  });
+});
+
+it("does not wait for the rest of an answer that stops in the middle", async () => {
+  const server = createServer((_request, response) => { response.writeHead(200, { "Content-Type": "application/json" }); response.write('{"machine'); });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const pulse = new Pulse({ apiKey: "test", tool: "my-cli", version: "2.0.0", requestTimeout: 60, endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
+  await pulse.track("a");
+  const start = performance.now();
+  await pulse.shutdown();
+  expect(performance.now() - start).toBeLessThan(1000);
+  server.closeAllConnections();
+  server.close();
 });
 
 describe("FINGERPRINTIQ_DEBUG", () => {
@@ -155,8 +220,8 @@ describe("FINGERPRINTIQ_DEBUG", () => {
       [isSilent, "Pulse got no answer in 20 ms."],
       [unreachable, "Pulse could not reach https://fingerprintiq.com. connect ECONNREFUSED"],
     ] as const) {
-      // Once for the machine, once for the events.
-      expect(await run(answer)).toEqual(Array(2).fill(["error", `[fingerprintiq] ${message}`]));
+      // One line for each time we asked for the machine. Its events are not sent, so they say nothing.
+      expect(new Set((await run(answer)).map(String))).toEqual(new Set([`error,[fingerprintiq] ${message}`]));
     }
   });
 

@@ -69,6 +69,7 @@ With `FINGERPRINTIQ_DEBUG=1`, Pulse also prints what went wrong, such as a key w
 - CLI never blocks or fails due to analytics
 - Timer uses `.unref()` — never keeps your process alive
 - `track()` queues locally and returns without waiting on FingerprintIQ network calls
+- When we cannot be reached, the last 500 events wait in memory for the next try. `shutdown()` stops at the first request that fails
 
 ## Machine Fingerprint Signals (26 total)
 
